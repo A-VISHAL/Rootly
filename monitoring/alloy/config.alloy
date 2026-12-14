@@ -1,0 +1,79 @@
+// Discover local Docker containers
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+// Keep only the Rootly application container logs (exclude prometheus, loki, grafana, alloy)
+discovery.relabel "rootly_logs" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?rootly-app"
+    action        = "keep"
+  }
+
+  rule {
+    target_label = "service"
+    replacement  = "rootly-app"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*)"
+    target_label  = "container"
+    replacement   = "$1"
+  }
+}
+
+// Tail Docker logs for rootly-app
+loki.source.docker "rootly" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.rootly_logs.output
+  forward_to = [loki.process.json_logs.receiver]
+}
+
+// Parse Rootly's structured JSON logs and preserve useful fields
+loki.process "json_logs" {
+  stage.json {
+    expressions = {
+      level       = "level",
+      logger      = "logger",
+      message     = "message",
+      request_id  = "request_id",
+      method      = "method",
+      path        = "path",
+      status_code = "status_code",
+      duration_ms = "duration_ms",
+      error_type  = "error_type",
+    }
+  }
+
+  stage.labels {
+    values = {
+      level  = "",
+      logger = "",
+    }
+  }
+
+  stage.structured_metadata {
+    values = {
+      request_id  = "",
+      method      = "",
+      path        = "",
+      status_code = "",
+      duration_ms = "",
+      error_type  = "",
+    }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+// Forward processed logs to Loki
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
